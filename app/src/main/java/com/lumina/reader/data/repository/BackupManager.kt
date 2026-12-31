@@ -155,10 +155,16 @@ object BackupManager {
         }
     }
 
-    internal fun matchBook(books: List<BookEntity>, id: String, title: String, author: String): BookEntity? =
-        books.firstOrNull { it.id == id } ?: books.singleOrNull {
+    internal fun matchBook(
+        books: List<BookEntity>, id: String, title: String, author: String,
+        digest: String? = null, digests: Map<String, String?> = emptyMap()
+    ): BookEntity? {
+        books.firstOrNull { it.id == id }?.let { return it }
+        if (digest != null) return books.singleOrNull { digests[it.id] == digest }
+        return books.singleOrNull {
             it.title.trim().equals(title.trim(), true) && it.author.trim().equals(author.trim(), true)
         }
+    }
 
     suspend fun importBackup(
         context: Context,
@@ -186,9 +192,10 @@ object BackupManager {
                 row.has("epubDigest") && books.none { it.id == row.getString("id") }
             }
             val digests = if (needsDigest) books.associate { it.id to fingerprint(it) } else emptyMap()
-            database.withTransaction {
+            val summary = database.withTransaction {
                 restore(root, digests, database.bookDao(), database.readerDao(), database.shelfDao())
             }
+            Result.success(summary)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -198,7 +205,7 @@ object BackupManager {
 
     private suspend fun restore(
         root: JSONObject, digests: Map<String, String?>, bookDao: BookDao, readerDao: ReaderDao, shelfDao: ShelfDao
-    ): Result<BackupRestoreSummary> {
+    ): BackupRestoreSummary {
         val localBooks = bookDao.getAllBooksSync()
         // Pemetaan oldBookId -> localBookId agar tetap cocok walau EPUB diimpor ulang di perangkat baru
         val idMap = HashMap<String, String>()
@@ -209,11 +216,10 @@ object BackupManager {
             val obj = booksArr.getJSONObject(i)
             val oldId = obj.getString("id")
             require(oldId.isNotBlank() && oldId !in idMap)
-            val matched = localBooks.firstOrNull { it.id == oldId } ?: if (obj.has("epubDigest")) {
-                localBooks.singleOrNull { digests[it.id] == obj.getString("epubDigest") }
-            } else {
-                matchBook(localBooks, oldId, obj.getString("title"), obj.getString("author"))
-            } ?: continue
+            val matched = matchBook(
+                localBooks, oldId, obj.getString("title"), obj.getString("author"),
+                obj.optString("epubDigest").ifBlank { null }, digests
+            ) ?: continue
             require(matched.id !in idMap.values)
             idMap[oldId] = matched.id
             val savedAt = obj.optLong("lastReadAt", 0L)
@@ -307,7 +313,7 @@ object BackupManager {
             val mappedBookId = idMap[obj.optString("bookId")] ?: continue
             val ch = obj.getInt("chapterIndex").also { require(it >= 0) }
             val pIdx = obj.getInt("paragraphIndex").also { require(it >= 0) }
-            val start = obj.optInt("startOffset")
+            val start = obj.getInt("startOffset")
             val end = obj.getInt("endOffset")
             require(start >= 0 && end > start)
             val dedupKey = "$mappedBookId|$ch|$pIdx|$start|$end"
@@ -351,13 +357,11 @@ object BackupManager {
             }
         }
 
-        return Result.success(
-            BackupRestoreSummary(
-                progressRestored = progressRestored,
-                bookmarksRestored = bookmarksRestored,
-                highlightsRestored = highlightsRestored,
-                shelvesRestored = shelvesRestored
-            )
+        return BackupRestoreSummary(
+            progressRestored = progressRestored,
+            bookmarksRestored = bookmarksRestored,
+            highlightsRestored = highlightsRestored,
+            shelvesRestored = shelvesRestored
         )
     }
 }

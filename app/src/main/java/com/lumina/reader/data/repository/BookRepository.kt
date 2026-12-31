@@ -5,9 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import com.lumina.reader.data.local.dao.BookDao
-import com.lumina.reader.data.local.dao.ReaderDao
-import com.lumina.reader.data.local.dao.ShelfDao
+import com.lumina.reader.data.local.LuminaDatabase
 import com.lumina.reader.data.local.entity.BookShelfCrossRef
 import com.lumina.reader.data.local.entity.ShelfEntity
 import com.lumina.reader.data.local.entity.BookEntity
@@ -33,11 +31,12 @@ import java.util.UUID
 
 class BookRepository(
     private val context: Context,
-    private val bookDao: BookDao,
-    private val readerDao: ReaderDao,
-    private val shelfDao: ShelfDao,
+    private val database: LuminaDatabase,
     private val epubParser: EpubParser
 ) {
+    private val bookDao = database.bookDao()
+    private val readerDao = database.readerDao()
+    private val shelfDao = database.shelfDao()
     private val excludedPaths = context.getSharedPreferences("excluded_epubs", Context.MODE_PRIVATE)
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val booksDir: File
@@ -319,7 +318,7 @@ class BookRepository(
         BackupManager.exportBackup(context, uri, bookDao, readerDao, shelfDao)
 
     suspend fun importBackupFromUri(uri: Uri): Result<BackupRestoreSummary> =
-        BackupManager.importBackup(context, uri, com.lumina.reader.data.local.LuminaDatabase.getInstance(context))
+        BackupManager.importBackup(context, uri, database)
 }
 
 internal fun imageSample(width: Int, height: Int, pixels: Long): Int {

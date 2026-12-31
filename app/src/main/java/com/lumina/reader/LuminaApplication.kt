@@ -12,9 +12,7 @@ class AppContainer(application: Application) {
     val epubParser: EpubParser = EpubParser()
     val bookRepository: BookRepository = BookRepository(
         context = application,
-        bookDao = database.bookDao(),
-        readerDao = database.readerDao(),
-        shelfDao = database.shelfDao(),
+        database = database,
         epubParser = epubParser
     )
 }

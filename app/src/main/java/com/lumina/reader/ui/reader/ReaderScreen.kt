@@ -328,7 +328,7 @@ fun ReaderScreen(
                         )
                     }
 
-                    var pages by remember(state.currentChapterIndex, state.blocks) { mutableStateOf<List<ReaderPage>>(emptyList()) }
+                    var pages by remember(state.currentChapterIndex, state.blocks, state.settings.readingMode) { mutableStateOf<List<ReaderPage>>(emptyList()) }
                     var nextChapterFirstSpread by remember(state.nextChapter) { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
                     var nextChapterTotalPages by remember { mutableIntStateOf(1) }
                     var prevChapterLastSpread by remember(state.previousChapter) { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
@@ -337,6 +337,7 @@ fun ReaderScreen(
                     // Paginate bab aktif di background agar UI tidak stutter
                     LaunchedEffect(
                         state.currentChapterIndex,
+                        state.settings.readingMode,
                         state.blocks,
                         state.chapterImages,
                         state.chapterHighlights,
@@ -352,6 +353,7 @@ fun ReaderScreen(
                         pageWidthPx,
                         viewportHeightPx
                     ) {
+                        if (state.settings.readingMode != ReadingMode.PAGE_CURL) return@LaunchedEffect
                         val computed = withContext(Dispatchers.Default) {
                             PaginationEngine.paginate(
                                 blocks = state.blocks,
@@ -371,6 +373,7 @@ fun ReaderScreen(
                     // Paginate halaman pertama (atau spread pertama) bab berikutnya
                     LaunchedEffect(
                         state.nextChapter,
+                        state.settings.readingMode,
                         state.allHighlights,
                         state.settings.fontFamily,
                         state.settings.customFontPath,
@@ -385,6 +388,7 @@ fun ReaderScreen(
                         viewportHeightPx,
                         isTwoColumnSpread
                     ) {
+                        if (state.settings.readingMode != ReadingMode.PAGE_CURL) return@LaunchedEffect
                         val nextBundle = state.nextChapter
                         if (nextBundle == null) {
                             nextChapterFirstSpread = null
@@ -413,6 +417,7 @@ fun ReaderScreen(
                     // Paginate halaman terakhir (atau spread terakhir) bab sebelumnya
                     LaunchedEffect(
                         state.previousChapter,
+                        state.settings.readingMode,
                         state.allHighlights,
                         state.settings.fontFamily,
                         state.settings.customFontPath,
@@ -427,6 +432,7 @@ fun ReaderScreen(
                         viewportHeightPx,
                         isTwoColumnSpread
                     ) {
+                        if (state.settings.readingMode != ReadingMode.PAGE_CURL) return@LaunchedEffect
                         val prevBundle = state.previousChapter
                         if (prevBundle == null) {
                             prevChapterLastSpread = null

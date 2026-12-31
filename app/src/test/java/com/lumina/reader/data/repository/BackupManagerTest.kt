@@ -14,6 +14,14 @@ class BackupManagerTest {
 
     private val book = BookEntity("a", "Title", "Author", null, "", null, 2, 90, addedAt = 1)
 
+    @Test fun reimportUsesContentInsteadOfGuessingByTitle() {
+        val second = book.copy(id = "b")
+        val editions = listOf(book, second)
+        val digests = mapOf("a" to "first", "b" to "second")
+        assertEquals(second, BackupManager.matchBook(editions, "old", "Title", "Author", "second", digests))
+        assertNull(BackupManager.matchBook(listOf(book), "old", "Title", "Author", "other", digests))
+    }
+
     @Test fun legacyBackupRequiresUniqueEditionOrExactId() {
         val editions = listOf(book, book.copy(id = "b"))
         assertNull(BackupManager.matchBook(editions, "old", "Title", "Author"))
