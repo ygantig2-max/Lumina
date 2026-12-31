@@ -69,12 +69,12 @@ gradle assembleRelease
 
 ### Release Signing
 
-`app/build.gradle.kts` reads signing credentials from a git-ignored `keystore.properties` file in the project root. Copy `keystore.properties.example` to `keystore.properties` and point it to your `.jks` keystore. If `keystore.properties` is not present, `assembleRelease` falls back to the debug keystore.
+`app/build.gradle.kts` reads signing credentials from a git-ignored `keystore.properties` file in the project root. Copy `keystore.properties.example` to `keystore.properties` and point it to your `.jks` keystore. Without the file, the release is unsigned. GitHub Actions runs unit tests and lint, then uploads `app-release-unsigned.apk`. Sign the downloaded artifact locally with the existing release keystore before installation or publication. Verify the signing certificate against the previous release and the SHA-256 of the uploaded APK against the local signed file. Keep the key and passwords off GitHub.
 
 ### Verifying Offline Permissions
 
 ```bash
-aapt2 dump permissions app/build/outputs/apk/release/app-release.apk
+aapt2 dump permissions app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 The manifest requests only storage permissions for reading local `.epub` files and never declares `android.permission.INTERNET`.
