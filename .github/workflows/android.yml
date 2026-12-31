@@ -23,6 +23,11 @@ jobs:
           gradle-version: '8.14.3'
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - run: gradle --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - name: Report Android lint findings
+        if: always()
+        run: |
+          report=app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/lint-results-release.txt
+          if test -f "$report"; then cat "$report"; fi
       - uses: actions/upload-artifact@v6
         with:
           name: lumina-unsigned

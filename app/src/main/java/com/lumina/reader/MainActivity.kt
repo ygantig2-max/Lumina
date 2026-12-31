@@ -62,18 +62,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val handler = volumeKeyController.onVolumeKey
-        if (handler != null && (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val handled = handler(event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
-                if (handled) return true
-            } else if (event.action == KeyEvent.ACTION_UP) {
-                // Konsumsi ACTION_UP juga bila handler aktif agar suara sistem tidak berubah
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (volumeKeyController.onVolumeKey?.invoke(keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) == true) {
                 return true
             }
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (volumeKeyController.onVolumeKey != null &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) return true
+        return super.onKeyUp(keyCode, event)
     }
 }
 
