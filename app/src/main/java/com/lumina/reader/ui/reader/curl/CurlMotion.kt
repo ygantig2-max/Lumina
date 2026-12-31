@@ -10,6 +10,9 @@ internal object CurlMotion {
         else -> progress + velocity * 0.10f >= 0.26f
     }
 
+    fun shortVelocity(distance: Float, elapsedMs: Long): Float =
+        if (elapsedMs > 0) distance * 1000f / elapsedMs else 0f
+
     fun duration(distance: Float, speed: Float): Int =
         ((100f + 260f * abs(distance)) / (1f + speed.coerceIn(0f, 5f) * 0.16f))
             .toInt().coerceIn(85, 360)

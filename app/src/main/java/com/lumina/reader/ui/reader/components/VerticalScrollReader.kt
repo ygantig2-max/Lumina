@@ -51,6 +51,7 @@ import com.lumina.reader.data.local.entity.HighlightEntity
 import com.lumina.reader.data.preferences.ReaderSettings
 import com.lumina.reader.epub.model.ContentBlock
 import com.lumina.reader.epub.model.FOOTNOTE_ANNOTATION_TAG
+import com.lumina.reader.ui.reader.textLength
 import com.lumina.reader.ui.reader.curl.PageBitmapRenderer
 import com.lumina.reader.ui.reader.curl.PageTextSelection
 import com.lumina.reader.ui.reader.curl.RenderedTextHitBox
@@ -67,11 +68,13 @@ fun VerticalScrollReader(
     chapterImages: Map<String, ImageBitmap>,
     highlights: List<HighlightEntity>,
     initialParagraphIndex: Int,
+    initialCharOffset: Int,
+    navigationId: Long,
     settings: ReaderSettings,
     palette: ReaderPalette,
     canGoPreviousChapter: Boolean,
     canGoNextChapter: Boolean,
-    onParagraphVisible: (Int) -> Unit,
+    onParagraphVisible: (Int, Int, Boolean) -> Unit,
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
     onToggleOverlay: () -> Unit,
@@ -97,22 +100,26 @@ fun VerticalScrollReader(
         }
     }
 
-    LaunchedEffect(chapterIndex, blocks.size) {
-        if (blocks.isNotEmpty()) {
-            val target = initialParagraphIndex.coerceIn(0, blocks.lastIndex)
-            listState.scrollToItem(target)
+    LaunchedEffect(chapterIndex, blocks, navigationId) {
+        if (blocks.isEmpty()) return@LaunchedEffect
+        val target = initialParagraphIndex.coerceIn(0, blocks.lastIndex)
+        listState.scrollToItem(target)
+        // Estimate the character position from the measured block height after reflow.
+        val height = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }?.size ?: 0
+        val length = blocks[target].textLength().coerceAtLeast(1)
+        if (initialCharOffset > 0 && height > 0) {
+            listState.scrollToItem(target, (height.toLong() * initialCharOffset.coerceAtMost(length) / length).toInt())
         }
-    }
-
-    LaunchedEffect(listState, blocks) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .distinctUntilChanged()
-            .collect { idx ->
-                val block = blocks.getOrNull(idx)
-                if (block != null) {
-                    onParagraphVisible(block.index)
-                }
-            }
+        snapshotFlow {
+            val index = listState.firstVisibleItemIndex
+            val block = blocks.getOrNull(index) ?: return@snapshotFlow null
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                ?: return@snapshotFlow null
+            val offset = listState.firstVisibleItemScrollOffset.toLong() * block.textLength() / info.size.coerceAtLeast(1)
+            Triple(block.index, offset.coerceAtMost(block.textLength().toLong()).toInt(), !listState.canScrollForward)
+        }.distinctUntilChanged().collect { position ->
+            position?.let { onParagraphVisible(it.first, it.second, it.third) }
+        }
     }
 
     LazyColumn(

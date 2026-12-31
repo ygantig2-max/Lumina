@@ -7,6 +7,9 @@ import kotlin.math.atan
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
@@ -76,6 +79,7 @@ fun PageCurlView(
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnLongPress by rememberUpdatedState(onLongPress)
 
+    val down = remember { mutableStateOf<Pair<Long, Float>?>(null) }
     Canvas(
         modifier = modifier
             .fillMaxSize()
@@ -97,8 +101,16 @@ fun PageCurlView(
                 )
             }
             .pointerInput(Unit) {
+                awaitEachGesture {
+                    val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    down.value = first.uptimeMillis to first.position.x
+                }
+            }
+            .pointerInput(Unit) {
                 val tracker = VelocityTracker()
                 var lastMove = 0L
+                var samples = 0
+                var lastX = 0f
                 var tracking = false
                 var distance = 0f
 
@@ -108,8 +120,13 @@ fun PageCurlView(
                     val dir = activeDirection
                     if (dir == CurlDirection.NONE) return
                     val sign = if (dir == CurlDirection.NEXT) -1f else 1f
-                    val velocity = if (android.os.SystemClock.uptimeMillis() - lastMove > 90L) 0f
-                        else sign * tracker.calculateVelocity().x / size.width.coerceAtLeast(1)
+                    val first = down.value
+                    val pixelsPerSecond = when {
+                        android.os.SystemClock.uptimeMillis() - lastMove > 90L -> 0f
+                        samples <= 2 && first != null -> CurlMotion.shortVelocity(lastX - first.second, lastMove - first.first)
+                        else -> tracker.calculateVelocity().x
+                    }
+                    val velocity = sign * pixelsPerSecond / size.width.coerceAtLeast(1)
                     val complete = !cancel && !latestSelectionActive && CurlMotion.complete(progress, velocity)
                     val target = if (complete) 1f else 0f
                     val speed = if (complete) velocity else -velocity
@@ -147,10 +164,14 @@ fun PageCurlView(
                         tracking = !isAnimating && !latestSelectionActive
                         distance = 0f
                         tracker.resetTracking()
+                        samples = 0
+                        down.value?.let { tracker.addPosition(it.first, Offset(it.second, 0f)) }
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         if (!tracking) return@detectHorizontalDragGestures
                         change.consume()
+                        samples++
+                        lastX = change.position.x
                         lastMove = change.uptimeMillis
                         tracker.addPosition(change.uptimeMillis, change.position)
                         touchYFraction = (change.position.y / size.height.coerceAtLeast(1).toFloat())
@@ -187,6 +208,10 @@ fun PageCurlView(
         val forward = activeDirection == CurlDirection.NEXT
         val front = if (forward) currentBitmap else previousBitmap
         val under = if (forward) nextBitmap else currentBitmap
+        if (front == null || under == null) {
+            drawImage(currentBitmap)
+            return@Canvas
+        }
         val w = size.width
         val h = size.height
         val open = if (forward) 1f - progress else progress
@@ -199,7 +224,7 @@ fun PageCurlView(
         val clear = shadow.copy(alpha = 0f)
         val extent = w + h
 
-        if (under != null) drawImage(under) else drawRect(palette.background)
+        drawImage(under)
         // Work in crease coordinates. Undo rotation for the stationary text and
         // reflect the entire sheet across the same axis for the moving back.
         clipRect {
@@ -215,7 +240,7 @@ fun PageCurlView(
                 )
                 clipRect(-extent, -extent, x, 2f * extent) {
                     withTransform({ rotate(-angle, pivot) }) {
-                        if (front != null) drawImage(front) else drawRect(palette.background)
+                        drawImage(front)
                     }
                     withTransform({
                         scale(-1f, 1f, pivot)
@@ -231,7 +256,7 @@ fun PageCurlView(
                             alpha = minOf(0.75f, lift * 5f)
                         )
                         drawRect(palette.pageCurlBack)
-                        if (front != null) drawImage(front, alpha = if (palette.isDark) 0.09f else 0.13f)
+                        drawImage(front, alpha = if (palette.isDark) 0.09f else 0.13f)
                         drawRect(
                             Brush.horizontalGradient(
                                 listOf(clear, shadow.copy(alpha = 0.18f)),

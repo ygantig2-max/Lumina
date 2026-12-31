@@ -64,6 +64,7 @@ data class ReaderUiState(
     val currentParagraphIndex: Int = 0,
     val currentCharOffset: Int = 0,
     val jumpToEndOfChapter: Boolean = false,
+    val navigationId: Long = 0,
     val progressPercent: Float = 0f,
     val bookmarks: List<BookmarkEntity> = emptyList(),
     val chapterHighlights: List<HighlightEntity> = emptyList(),
@@ -105,6 +106,7 @@ class ReaderViewModel(
     private val nextChapterState = MutableStateFlow<ChapterBundle?>(null)
     private val currentParagraphIndex = MutableStateFlow(0)
     private val currentCharOffset = MutableStateFlow(0)
+    private val navigationId = MutableStateFlow(0L)
     private val jumpToEndOfChapter = MutableStateFlow(false)
     private val progressPercent = MutableStateFlow(0f)
 
@@ -139,6 +141,7 @@ class ReaderViewModel(
         val nextChapter: ChapterBundle?,
         val paragraphIndex: Int,
         val charOffset: Int,
+        val navigationId: Long,
         val jumpToEnd: Boolean
     )
 
@@ -185,7 +188,8 @@ class ReaderViewModel(
         neighborsFlow,
         currentParagraphIndex,
         currentCharOffset,
-        jumpToEndOfChapter
+        jumpToEndOfChapter,
+        navigationId
     ) { args ->
         @Suppress("UNCHECKED_CAST")
         val media = args[3] as Triple<Map<String, ImageBitmap>, Map<String, String>, Int>
@@ -203,6 +207,7 @@ class ReaderViewModel(
             nextChapter = neighbors.second,
             paragraphIndex = args[5] as Int,
             charOffset = args[6] as Int,
+            navigationId = args[8] as Long,
             jumpToEnd = args[7] as Boolean
         )
     }
@@ -242,6 +247,7 @@ class ReaderViewModel(
             nextChapter = pos.nextChapter,
             currentParagraphIndex = pos.paragraphIndex,
             currentCharOffset = pos.charOffset,
+            navigationId = pos.navigationId,
             jumpToEndOfChapter = pos.jumpToEnd,
             progressPercent = progress,
             bookmarks = bookmarks,
@@ -355,6 +361,7 @@ class ReaderViewModel(
         currentParagraphIndex.value = clampedParagraph
         currentCharOffset.value = safeCharOffset
         jumpToEndOfChapter.value = jumpToEnd
+        navigationId.value++
 
         previousChapterState.value = chapterCache[safeIndex - 1]?.let { ch ->
             ChapterBundle(
@@ -379,7 +386,7 @@ class ReaderViewModel(
             )
         }
 
-        recalculateAndPersistProgress(safeIndex, clampedParagraph, safeCharOffset, bundle.blocks.size)
+        recalculateAndPersistProgress(safeIndex, clampedParagraph, safeCharOffset, jumpToEnd)
         preloadAdjacentChapters(book, safeIndex)
     }
 
@@ -408,15 +415,14 @@ class ReaderViewModel(
         jumpToEndOfChapter.value = false
     }
 
-    fun onReadingPositionChanged(paragraphIndex: Int, charOffset: Int = 0) {
+    fun onReadingPositionChanged(paragraphIndex: Int, charOffset: Int, atEnd: Boolean) {
         val blocks = blocksState.value
         if (blocks.isEmpty()) return
         val clampedParagraph = paragraphIndex.coerceIn(0, blocks.last().index)
         val clampedChar = charOffset.coerceAtLeast(0)
-        if (clampedParagraph == currentParagraphIndex.value && clampedChar == currentCharOffset.value) return
         currentParagraphIndex.value = clampedParagraph
         currentCharOffset.value = clampedChar
-        recalculateAndPersistProgress(currentChapterIndex.value, clampedParagraph, clampedChar, blocks.size)
+        recalculateAndPersistProgress(currentChapterIndex.value, clampedParagraph, clampedChar, atEnd)
     }
 
     fun goToChapter(chapterIndex: Int, paragraphIndex: Int = 0, jumpToEnd: Boolean = false) {
@@ -543,14 +549,13 @@ class ReaderViewModel(
         chapterIndex: Int,
         paragraphIndex: Int,
         charOffset: Int,
-        blockCountInChapter: Int
+        atEnd: Boolean
     ) {
         val totalChapters = spineState.value.size.coerceAtLeast(1)
-        val withinChapter = if (blockCountInChapter <= 1) {
-            1f
-        } else {
-            (paragraphIndex.toFloat() / (blockCountInChapter - 1).toFloat()).coerceIn(0f, 1f)
-        }
+        val blocks = blocksState.value
+        val withinChapter = chapterFraction(
+            paragraphIndex, blocks.size, charOffset, blocks.getOrNull(paragraphIndex).textLength(), atEnd
+        )
         val percent = (((chapterIndex + withinChapter) / totalChapters.toFloat()) * 100f)
             .coerceIn(0f, 100f)
         progressPercent.value = percent
@@ -804,4 +809,18 @@ class ReaderViewModel(
             }
         }
     }
+}
+
+internal fun ContentBlock?.textLength() = when (this) {
+    is ContentBlock.Heading -> text.length
+    is ContentBlock.Paragraph -> text.length
+    is ContentBlock.ListItem -> text.length
+    is ContentBlock.Quote -> text.length
+    else -> 0
+}
+
+internal fun chapterFraction(index: Int, count: Int, offset: Int, length: Int, atEnd: Boolean): Float {
+    if (atEnd) return 1f
+    val fraction = (offset.toFloat() / length.coerceAtLeast(1)).coerceIn(0f, 1f)
+    return ((index + fraction) / count.coerceAtLeast(1)).coerceIn(0f, 1f)
 }

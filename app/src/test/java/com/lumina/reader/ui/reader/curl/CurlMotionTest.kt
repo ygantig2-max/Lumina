@@ -5,6 +5,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CurlMotionTest {
+    @Test fun shortFlickUsesElapsedTime() {
+        assertTrue(CurlMotion.complete(0.08f, CurlMotion.shortVelocity(80f, 50) / 1000))
+        assertFalse(CurlMotion.complete(0.08f, CurlMotion.shortVelocity(80f, 250) / 1000))
+        assertFalse(CurlMotion.complete(0.08f, CurlMotion.shortVelocity(80f, 0)))
+    }
     @Test fun releaseRespectsDistanceAndDirection() {
         assertFalse(CurlMotion.complete(0.12f, 0f))
         assertTrue(CurlMotion.complete(0.30f, 0f))

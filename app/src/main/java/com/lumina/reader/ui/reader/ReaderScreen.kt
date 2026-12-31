@@ -328,14 +328,15 @@ fun ReaderScreen(
                         )
                     }
 
-                    var pages by remember { mutableStateOf<List<ReaderPage>>(emptyList()) }
-                    var nextChapterFirstSpread by remember { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
+                    var pages by remember(state.currentChapterIndex, state.blocks) { mutableStateOf<List<ReaderPage>>(emptyList()) }
+                    var nextChapterFirstSpread by remember(state.nextChapter) { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
                     var nextChapterTotalPages by remember { mutableIntStateOf(1) }
-                    var prevChapterLastSpread by remember { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
+                    var prevChapterLastSpread by remember(state.previousChapter) { mutableStateOf<Pair<ReaderPage, ReaderPage?>?>(null) }
                     var prevChapterTotalPages by remember { mutableIntStateOf(1) }
 
                     // Paginate bab aktif di background agar UI tidak stutter
                     LaunchedEffect(
+                        state.currentChapterIndex,
                         state.blocks,
                         state.chapterImages,
                         state.chapterHighlights,
@@ -457,29 +458,25 @@ fun ReaderScreen(
                         }
                     }
 
-                    var currentPageIndex by remember { mutableIntStateOf(0) }
-
-                    LaunchedEffect(pages, state.currentChapterIndex, state.jumpToEndOfChapter, isTwoColumnSpread) {
-                        if (pages.isEmpty()) return@LaunchedEffect
-                        val rawIdx = if (state.jumpToEndOfChapter) {
-                            viewModel.consumeJumpToEnd()
-                            pages.lastIndex.coerceAtLeast(0)
-                        } else {
-                            PaginationEngine.findPageIndexForPosition(
-                                pages = pages,
-                                paragraphIndex = state.currentParagraphIndex,
-                                charOffset = state.currentCharOffset
-                            )
-                        }
-                        val targetIdx = if (isTwoColumnSpread) (rawIdx / 2) * 2 else rawIdx
-                        currentPageIndex = targetIdx
-                        pages.getOrNull(targetIdx)?.let { page ->
-                            viewModel.onReadingPositionChanged(page.firstParagraphIndex, page.firstCharOffset)
-                        }
+                    var currentPageIndex by remember(pages, state.navigationId, isTwoColumnSpread) {
+                        val index = if (state.jumpToEndOfChapter) pages.lastIndex.coerceAtLeast(0)
+                        else PaginationEngine.findPageIndexForPosition(
+                            pages, state.currentParagraphIndex, state.currentCharOffset
+                        )
+                        mutableIntStateOf(if (isTwoColumnSpread) (index / 2) * 2 else index)
                     }
 
                     val rawSafeIdx = currentPageIndex.coerceIn(0, (pages.lastIndex).coerceAtLeast(0))
                     val safePageIndex = if (isTwoColumnSpread) (rawSafeIdx / 2) * 2 else rawSafeIdx
+
+                    LaunchedEffect(pages, state.navigationId, safePageIndex, pageStep, state.settings.readingMode) {
+                        if (state.settings.readingMode != ReadingMode.PAGE_CURL) return@LaunchedEffect
+                        val page = pages.getOrNull(safePageIndex) ?: return@LaunchedEffect
+                        viewModel.onReadingPositionChanged(
+                            page.firstParagraphIndex, page.firstCharOffset, safePageIndex + pageStep >= pages.size
+                        )
+                        if (state.jumpToEndOfChapter) viewModel.consumeJumpToEnd()
+                    }
 
                     // Estimasi sisa waktu bab aktif
                     val chapterRemainingFraction = if (state.settings.readingMode == ReadingMode.PAGE_CURL && pages.isNotEmpty()) {
@@ -502,6 +499,7 @@ fun ReaderScreen(
                     // Daftarkan kontrol tombol Volume saat sheet, modal, & seleksi tertutup
                     DisposableEffect(
                         state.settings.volumeKeyPaging,
+                        state.navigationId,
                         state.settings.readingMode,
                         pages,
                         safePageIndex,
@@ -516,6 +514,7 @@ fun ReaderScreen(
                         zoomedImage
                     ) {
                         val active = state.settings.volumeKeyPaging &&
+                            (state.settings.readingMode != ReadingMode.PAGE_CURL || pages.isNotEmpty()) &&
                             !showSettingsSheet &&
                             !showTocSheet &&
                             !showSearchSheet &&
@@ -529,9 +528,6 @@ fun ReaderScreen(
                                     if (safePageIndex + pageStep <= pages.lastIndex) {
                                         val nextIdx = safePageIndex + pageStep
                                         currentPageIndex = nextIdx
-                                        pages.getOrNull(nextIdx)?.let {
-                                            viewModel.onReadingPositionChanged(it.firstParagraphIndex, it.firstCharOffset)
-                                        }
                                     } else if (state.canGoNextChapter) {
                                         viewModel.goToNextChapter()
                                     }
@@ -539,9 +535,6 @@ fun ReaderScreen(
                                     if (safePageIndex - pageStep >= 0) {
                                         val prevIdx = safePageIndex - pageStep
                                         currentPageIndex = prevIdx
-                                        pages.getOrNull(prevIdx)?.let {
-                                            viewModel.onReadingPositionChanged(it.firstParagraphIndex, it.firstCharOffset)
-                                        }
                                     } else if (state.canGoPreviousChapter) {
                                         viewModel.goToPreviousChapter(jumpToEnd = true)
                                     }
@@ -567,8 +560,8 @@ fun ReaderScreen(
                         val bookPercentInt = state.progressPercent.roundToInt()
 
                         var currentRendered by remember { mutableStateOf<RenderedPageResult?>(null) }
-                        var nextRendered by remember { mutableStateOf<RenderedPageResult?>(null) }
-                        var prevRendered by remember { mutableStateOf<RenderedPageResult?>(null) }
+                        var nextRendered by remember(pages, safePageIndex, nextChapterFirstSpread, state.currentChapterIndex, pageStep) { mutableStateOf<RenderedPageResult?>(null) }
+                        var prevRendered by remember(pages, safePageIndex, prevChapterLastSpread, state.currentChapterIndex, pageStep) { mutableStateOf<RenderedPageResult?>(null) }
 
                         LaunchedEffect(
                             pages, safePageIndex, state.chapterImages, state.currentChapterTitle,
@@ -615,7 +608,7 @@ fun ReaderScreen(
                         }
 
                         LaunchedEffect(
-                            pages, safePageIndex, nextChapterFirstSpread, state.nextChapter,
+                            state.currentChapterIndex, pages, safePageIndex, nextChapterFirstSpread, state.nextChapter,
                             nextChapterTotalPages, state.chapterImages, state.currentChapterTitle,
                             state.currentChapterWordCount, bookPercentInt, state.settings, palette,
                             viewportWidthPx, viewportHeightPx, isTwoColumnSpread
@@ -706,7 +699,7 @@ fun ReaderScreen(
                         }
 
                         LaunchedEffect(
-                            pages, safePageIndex, prevChapterLastSpread, state.previousChapter,
+                            state.currentChapterIndex, pages, safePageIndex, prevChapterLastSpread, state.previousChapter,
                             prevChapterTotalPages, state.chapterImages, state.currentChapterTitle,
                             state.currentChapterWordCount, bookPercentInt, state.settings, palette,
                             viewportWidthPx, viewportHeightPx, isTwoColumnSpread
@@ -796,8 +789,8 @@ fun ReaderScreen(
                             }
                         }
 
-                        val canGoNext = safePageIndex + pageStep <= pages.lastIndex || state.canGoNextChapter
-                        val canGoPrevious = safePageIndex - pageStep >= 0 || state.canGoPreviousChapter
+                        val canGoNext = pages.isNotEmpty() && (safePageIndex + pageStep <= pages.lastIndex || state.canGoNextChapter)
+                        val canGoPrevious = pages.isNotEmpty() && (safePageIndex - pageStep >= 0 || state.canGoPreviousChapter)
 
                         PageCurlView(
                             currentBitmap = currentRendered?.bitmap,
@@ -814,9 +807,6 @@ fun ReaderScreen(
                                     val nextIdx = safePageIndex + pageStep
                                     nextRendered?.let { currentRendered = it }
                                     currentPageIndex = nextIdx
-                                    pages.getOrNull(nextIdx)?.let {
-                                        viewModel.onReadingPositionChanged(it.firstParagraphIndex, it.firstCharOffset)
-                                    }
                                 } else if (state.canGoNextChapter) {
                                     nextRendered?.let { currentRendered = it }
                                     viewModel.goToNextChapter()
@@ -828,9 +818,6 @@ fun ReaderScreen(
                                     val prevIdx = safePageIndex - pageStep
                                     prevRendered?.let { currentRendered = it }
                                     currentPageIndex = prevIdx
-                                    pages.getOrNull(prevIdx)?.let {
-                                        viewModel.onReadingPositionChanged(it.firstParagraphIndex, it.firstCharOffset)
-                                    }
                                 } else if (state.canGoPreviousChapter) {
                                     prevRendered?.let { currentRendered = it }
                                     viewModel.goToPreviousChapter(jumpToEnd = true)
@@ -900,13 +887,13 @@ fun ReaderScreen(
                             chapterImages = state.chapterImages,
                             highlights = state.chapterHighlights,
                             initialParagraphIndex = state.currentParagraphIndex,
+                            initialCharOffset = state.currentCharOffset,
+                            navigationId = state.navigationId,
                             settings = state.settings,
                             palette = palette,
                             canGoPreviousChapter = state.canGoPreviousChapter,
                             canGoNextChapter = state.canGoNextChapter,
-                            onParagraphVisible = { paragraphIdx ->
-                                viewModel.onReadingPositionChanged(paragraphIdx, 0)
-                            },
+                            onParagraphVisible = viewModel::onReadingPositionChanged,
                             onPreviousChapter = { viewModel.goToPreviousChapter(jumpToEnd = false) },
                             onNextChapter = { viewModel.goToNextChapter() },
                             onToggleOverlay = {
@@ -1246,9 +1233,6 @@ fun ReaderScreen(
                                             val rawTarget = newVal.roundToInt().coerceIn(0, pages.lastIndex)
                                             val target = if (isTwoColumnSpread) (rawTarget / 2) * 2 else rawTarget
                                             currentPageIndex = target
-                                            pages.getOrNull(target)?.let {
-                                                viewModel.onReadingPositionChanged(it.firstParagraphIndex, it.firstCharOffset)
-                                            }
                                         },
                                         valueRange = 0f..pages.lastIndex.toFloat(),
                                         colors = SliderDefaults.colors(
