@@ -9,8 +9,18 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - task: validate
+            targets: ':app:testReleaseUnitTest :app:lintRelease'
+          - task: assemble
+            targets: ':app:assembleRelease'
+    name: ${{ matrix.task }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -30,17 +40,32 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
           fi
-      - name: Test, lint and assemble release
+      - name: Run ${{ matrix.task }}
         run: >-
           gradle --no-daemon --build-cache
           "-Dorg.gradle.jvmargs=-Xmx4g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
-          :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+          ${{ matrix.targets }}
       - name: Report Android lint findings
-        if: always()
+        if: always() && matrix.task == 'validate'
         run: |
           report=app/build/intermediates/lint_intermediate_text_report/release/lintReportRelease/lint-results-release.txt
           if test -f "$report"; then cat "$report"; fi
+      - name: Wait for validation before uploading
+        if: matrix.task == 'assemble'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[] | select(.name == "validate") | .conclusion // "pending"')
+            case "$result" in
+              success) break ;;
+              pending|"") sleep 10 ;;
+              *) echo "Validation ended with $result"; exit 1 ;;
+            esac
+          done
       - uses: actions/upload-artifact@v6
+        if: matrix.task == 'assemble'
         with:
           name: lumina-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
