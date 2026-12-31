@@ -1,6 +1,9 @@
 package com.lumina.reader.ui.reader.curl
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import kotlin.math.atan
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -59,10 +62,9 @@ fun PageCurlView(
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    val curlProgress = remember { Animatable(0f) }
+    var progress by remember { mutableFloatStateOf(0f) }
     var activeDirection by remember { mutableStateOf(CurlDirection.NONE) }
     var touchYFraction by remember { mutableFloatStateOf(0.5f) }
-    var lastDragDelta by remember { mutableFloatStateOf(0f) }
     var isAnimating by remember { mutableStateOf(false) }
 
     val latestCanGoNext by rememberUpdatedState(canGoNext)
@@ -95,218 +97,160 @@ fun PageCurlView(
                 )
             }
             .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { startOffset ->
-                        if (isAnimating || latestSelectionActive) return@detectHorizontalDragGestures
-                        touchYFraction = (startOffset.y / size.height.toFloat().coerceAtLeast(1f))
-                            .coerceIn(0.15f, 0.85f)
-                        activeDirection = CurlDirection.NONE
-                        lastDragDelta = 0f
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (isAnimating || latestSelectionActive) return@detectHorizontalDragGestures
-                        change.consume()
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        touchYFraction = (change.position.y / size.height.toFloat().coerceAtLeast(1f))
-                            .coerceIn(0.15f, 0.85f)
-                        lastDragDelta = dragAmount
+                val tracker = VelocityTracker()
+                var lastMove = 0L
+                var tracking = false
+                var distance = 0f
 
-                        if (activeDirection == CurlDirection.NONE) {
-                            activeDirection = when {
-                                dragAmount < -0.5f && latestCanGoNext -> CurlDirection.NEXT
-                                dragAmount > 0.5f && latestCanGoPrevious -> CurlDirection.PREVIOUS
-                                else -> CurlDirection.NONE
-                            }
-                        }
-
-                        if (activeDirection != CurlDirection.NONE) {
-                            val delta = when (activeDirection) {
-                                CurlDirection.NEXT -> -dragAmount / w
-                                CurlDirection.PREVIOUS -> dragAmount / w
-                                CurlDirection.NONE -> 0f
-                            }
-                            scope.launch {
-                                curlProgress.snapTo((curlProgress.value + delta).coerceIn(0f, 1f))
-                            }
-                        }
-                    },
-                    onDragEnd = {
-                        val dir = activeDirection
-                        if (dir == CurlDirection.NONE || isAnimating) return@detectHorizontalDragGestures
-                        val fastFlingForward = (dir == CurlDirection.NEXT && lastDragDelta < -14f) ||
-                            (dir == CurlDirection.PREVIOUS && lastDragDelta > 14f)
-                        val shouldComplete = curlProgress.value > 0.20f || fastFlingForward
-                        scope.launch {
-                            isAnimating = true
-                            if (shouldComplete) {
-                                curlProgress.animateTo(
-                                    targetValue = 1f,
+                fun settle(cancel: Boolean) {
+                    if (!tracking) return
+                    tracking = false
+                    val dir = activeDirection
+                    if (dir == CurlDirection.NONE) return
+                    val sign = if (dir == CurlDirection.NEXT) -1f else 1f
+                    val velocity = if (android.os.SystemClock.uptimeMillis() - lastMove > 90L) 0f
+                        else sign * tracker.calculateVelocity().x / size.width.coerceAtLeast(1)
+                    val complete = !cancel && !latestSelectionActive && CurlMotion.complete(progress, velocity)
+                    val target = if (complete) 1f else 0f
+                    val speed = if (complete) velocity else -velocity
+                    isAnimating = true
+                    scope.launch {
+                        try {
+                            if (abs(target - progress) > 0.001f) {
+                                animate(
+                                    initialValue = progress,
+                                    targetValue = target,
                                     animationSpec = tween(
-                                        durationMillis = ((1f - curlProgress.value) * 260).toInt().coerceIn(90, 260),
-                                        easing = FastOutSlowInEasing
+                                        durationMillis = CurlMotion.duration(target - progress, speed),
+                                        easing = if (speed > 0.5f) CubicBezierEasing(0.18f, 0.55f, 0.35f, 1f)
+                                            else FastOutSlowInEasing
                                     )
-                                )
+                                ) { value, _ -> progress = value }
+                            }
+                            val allowed = if (dir == CurlDirection.NEXT) latestCanGoNext else latestCanGoPrevious
+                            if (complete && allowed && !latestSelectionActive) {
                                 if (latestHapticEnabled) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                                 if (dir == CurlDirection.NEXT) latestOnTurnNext() else latestOnTurnPrevious()
-                            } else {
-                                curlProgress.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = tween(
-                                        durationMillis = (curlProgress.value * 220).toInt().coerceIn(80, 220),
-                                        easing = FastOutSlowInEasing
-                                    )
-                                )
                             }
-                            curlProgress.snapTo(0f)
-                            activeDirection = CurlDirection.NONE
-                            isAnimating = false
-                        }
-                    },
-                    onDragCancel = {
-                        if (activeDirection == CurlDirection.NONE) return@detectHorizontalDragGestures
-                        scope.launch {
-                            isAnimating = true
-                            curlProgress.animateTo(0f, tween(180))
+                        } finally {
+                            progress = 0f
                             activeDirection = CurlDirection.NONE
                             isAnimating = false
                         }
                     }
+                }
+
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        tracking = !isAnimating && !latestSelectionActive
+                        distance = 0f
+                        tracker.resetTracking()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!tracking) return@detectHorizontalDragGestures
+                        change.consume()
+                        lastMove = change.uptimeMillis
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        touchYFraction = (change.position.y / size.height.coerceAtLeast(1).toFloat())
+                            .coerceIn(0.04f, 0.96f)
+                        distance += dragAmount
+                        if (activeDirection == CurlDirection.NONE) {
+                            activeDirection = when {
+                                distance < -0.5f && latestCanGoNext -> CurlDirection.NEXT
+                                distance > 0.5f && latestCanGoPrevious -> CurlDirection.PREVIOUS
+                                else -> CurlDirection.NONE
+                            }
+                        }
+                        val signed = when (activeDirection) {
+                            CurlDirection.NEXT -> -distance
+                            CurlDirection.PREVIOUS -> distance
+                            CurlDirection.NONE -> 0f
+                        }
+                        progress = (signed / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = { settle(false) },
+                    onDragCancel = { settle(true) }
                 )
             }
     ) {
-        val w = size.width
-        val h = size.height
-        val p = curlProgress.value
-
-        if (currentBitmap == null) {
-            drawRect(color = palette.background)
+        if (currentBitmap == null || size.isEmpty()) {
+            drawRect(palette.background)
             return@Canvas
         }
-
-        if (activeDirection == CurlDirection.NONE || p <= 0.001f) {
+        if (activeDirection == CurlDirection.NONE || progress <= 0f) {
             drawImage(currentBitmap)
             return@Canvas
         }
 
-        val frontBitmap: ImageBitmap
-        val underBitmap: ImageBitmap?
-        val foldX: Float
+        val forward = activeDirection == CurlDirection.NEXT
+        val front = if (forward) currentBitmap else previousBitmap
+        val under = if (forward) nextBitmap else currentBitmap
+        val w = size.width
+        val h = size.height
+        val open = if (forward) 1f - progress else progress
+        val x = w * open
+        val pivot = Offset(x, h / 2f)
+        val angle = -atan(CurlMotion.slope(open, touchYFraction, w / h)) * 180f / Math.PI.toFloat()
+        val lift = 4f * open * (1f - open)
+        val radius = w * (0.045f + 0.12f * lift)
+        val shadow = palette.pageCurlShadow
+        val clear = shadow.copy(alpha = 0f)
+        val extent = w + h
 
-        if (activeDirection == CurlDirection.NEXT) {
-            frontBitmap = currentBitmap
-            underBitmap = nextBitmap
-            foldX = w * (1f - p)
-        } else {
-            frontBitmap = previousBitmap ?: currentBitmap
-            underBitmap = currentBitmap
-            foldX = w * p
-        }
-
-        val tiltDegrees = ((touchYFraction - 0.5f) * 8f * (1f - abs(p - 0.5f) * 1.4f)).coerceIn(-4.5f, 4.5f)
-
-        // 1. Halaman di bawah lipatan
-        if (underBitmap != null) {
-            drawImage(underBitmap)
-        } else {
-            drawRect(color = palette.background)
-        }
-
-        // 2. Halaman depan yang belum terlipat
-        clipRect(left = 0f, top = 0f, right = foldX.coerceIn(0f, w), bottom = h) {
-            drawImage(frontBitmap)
-        }
-
-        // 3. Bayangan gradasi jatuh di atas halaman bawah
-        val castShadowWidth = (w * (if (palette.isDark) 0.16f else 0.14f) * (1f - p * 0.35f)).coerceAtLeast(20f)
-        if (foldX < w) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        if (palette.isDark) Color.Black.copy(alpha = 0.72f) else palette.pageCurlShadow,
-                        if (palette.isDark) Color.Black.copy(alpha = 0.28f) else palette.pageCurlShadow.copy(alpha = palette.pageCurlShadow.alpha * 0.35f),
-                        Color.Transparent
+        if (under != null) drawImage(under) else drawRect(palette.background)
+        // Work in crease coordinates. Undo rotation for the stationary text and
+        // reflect the entire sheet across the same axis for the moving back.
+        clipRect {
+            withTransform({ rotate(angle, pivot) }) {
+                drawRect(
+                    Brush.horizontalGradient(
+                        0f to shadow, 0.28f to shadow.copy(alpha = shadow.alpha * 0.4f), 1f to clear,
+                        startX = x, endX = x + radius
                     ),
-                    startX = foldX,
-                    endX = (foldX + castShadowWidth).coerceAtMost(w)
-                ),
-                topLeft = Offset(foldX, 0f),
-                size = Size(castShadowWidth.coerceAtMost(w - foldX), h)
-            )
-            // Garis kilap halus di punggung lipatan khusus tema Gelap/AMOLED agar kontras tepi tetap jelas
-            if (palette.isDark) {
-                drawLine(
-                    color = Color.White.copy(alpha = 0.10f),
-                    start = Offset(foldX, 0f),
-                    end = Offset(foldX, h),
-                    strokeWidth = 1.5f
+                    topLeft = Offset(x, -extent),
+                    size = Size(radius, 3f * extent),
+                    alpha = minOf(1f, lift * 5f)
                 )
-            }
-        }
-
-        // 4. Lapisan belakang kertas yang melengkung
-        val visibleFoldedWidth = ((w - foldX) * 0.42f).coerceIn(0f, foldX.coerceAtLeast(0f))
-        if (visibleFoldedWidth > 1f) {
-            val flapLeft = (foldX - visibleFoldedWidth).coerceAtLeast(0f)
-
-            withTransform({
-                rotate(degrees = tiltDegrees, pivot = Offset(foldX, h * touchYFraction))
-            }) {
-                clipRect(left = flapLeft, top = 0f, right = foldX, bottom = h) {
-                    withTransform({
-                        scale(scaleX = -1f, scaleY = 1f, pivot = Offset(foldX, h / 2f))
-                    }) {
-                        drawImage(image = frontBitmap, alpha = if (palette.isDark) 0.16f else 0.22f)
+                clipRect(-extent, -extent, x, 2f * extent) {
+                    withTransform({ rotate(-angle, pivot) }) {
+                        if (front != null) drawImage(front) else drawRect(palette.background)
                     }
-
-                    drawRect(
-                        color = palette.pageCurlBack.copy(alpha = if (palette.isDark) 0.88f else 0.82f),
-                        topLeft = Offset(flapLeft, 0f),
-                        size = Size(visibleFoldedWidth, h)
-                    )
-
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.0f to palette.pageCurlShadow.copy(alpha = palette.pageCurlShadow.alpha * 0.55f),
-                                0.32f to Color.White.copy(alpha = if (palette.isDark) 0.09f else 0.35f),
-                                0.78f to Color.Transparent,
-                                1.0f to palette.pageCurlShadow.copy(alpha = palette.pageCurlShadow.alpha * (if (palette.isDark) 0.85f else 0.7f))
+                    withTransform({
+                        scale(-1f, 1f, pivot)
+                        rotate(-angle, pivot)
+                    }) {
+                        // The free edge casts a narrow shadow onto the still-flat page.
+                        drawRect(
+                            Brush.horizontalGradient(
+                                listOf(shadow, clear), startX = w, endX = w + radius * 0.55f
                             ),
-                            startX = flapLeft,
-                            endX = foldX
-                        ),
-                        topLeft = Offset(flapLeft, 0f),
-                        size = Size(visibleFoldedWidth, h)
-                    )
-                }
-
-                // Garis tipis tepi luar lipatan pada tema gelap/AMOLED agar tidak menyatu dengan latar hitam
-                if (palette.isDark && flapLeft > 0f) {
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.08f),
-                        start = Offset(flapLeft, 0f),
-                        end = Offset(flapLeft, h),
-                        strokeWidth = 1f
-                    )
-                }
-
-                val outerShadowWidth = (visibleFoldedWidth * 0.30f).coerceIn(8f, 32f)
-                val shadowStart = (flapLeft - outerShadowWidth).coerceAtLeast(0f)
-                if (flapLeft > 0f) {
+                            topLeft = Offset(w, 0f),
+                            size = Size(radius * 0.55f, h),
+                            alpha = minOf(0.75f, lift * 5f)
+                        )
+                        drawRect(palette.pageCurlBack)
+                        if (front != null) drawImage(front, alpha = if (palette.isDark) 0.09f else 0.13f)
+                        drawRect(
+                            Brush.horizontalGradient(
+                                listOf(clear, shadow.copy(alpha = 0.18f)),
+                                startX = w - radius * 0.35f, endX = w
+                            )
+                        )
+                        drawLine(Color.White.copy(alpha = 0.28f), Offset(w, 0f), Offset(w, h), 1.5f)
+                    }
                     drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                if (palette.isDark) Color.Black.copy(alpha = 0.55f)
-                                else palette.pageCurlShadow.copy(alpha = palette.pageCurlShadow.alpha * 0.45f)
-                            ),
-                            startX = shadowStart,
-                            endX = flapLeft
+                        Brush.horizontalGradient(
+                            0f to clear,
+                            0.43f to Color.White.copy(alpha = if (palette.isDark) 0.08f else 0.32f),
+                            0.83f to shadow.copy(alpha = 0.09f),
+                            1f to shadow.copy(alpha = 0.32f),
+                            startX = x - radius, endX = x
                         ),
-                        topLeft = Offset(shadowStart, 0f),
-                        size = Size(flapLeft - shadowStart, h)
+                        topLeft = Offset(x - radius, -extent),
+                        size = Size(radius, 3f * extent),
+                        alpha = minOf(1f, lift * 6f)
                     )
                 }
             }
