@@ -59,21 +59,15 @@ object CustomFontManager {
                     .ifBlank { "CustomFont_${System.currentTimeMillis()}" }
                 val destFile = File(fontsDir(context), "$safeBase.$ext")
 
-                val inputStream = context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Tidak dapat membuka file font.")
-                inputStream.use { input ->
-                    destFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
-                }
-
-                // Validasi bahwa Android Typeface benar-benar dapat membaca file font ini
-                val parsed = runCatching { Typeface.createFromFile(destFile) }.getOrNull()
-                if (parsed == null) {
-                    destFile.delete()
-                    return@withContext Result.failure(
-                        IOException("File font rusak atau tidak dapat dibaca oleh sistem.")
-                    )
+                val temp = File.createTempFile("font-", ".tmp", destFile.parentFile)
+                try {
+                    val inputStream = context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Tidak dapat membuka file font.")
+                    inputStream.use { input -> temp.outputStream().use { input.copyTo(it) } }
+                    Typeface.createFromFile(temp)
+                    android.system.Os.rename(temp.path, destFile.path)
+                } finally {
+                    temp.delete()
                 }
 
                 familyCache.remove(destFile.absolutePath)

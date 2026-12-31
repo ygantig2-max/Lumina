@@ -38,6 +38,7 @@ class BookRepository(
     private val shelfDao: ShelfDao,
     private val epubParser: EpubParser
 ) {
+    private val excludedPaths = context.getSharedPreferences("excluded_epubs", Context.MODE_PRIVATE)
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val booksDir: File
         get() = File(context.filesDir, "books").apply { if (!exists()) mkdirs() }
@@ -64,7 +65,7 @@ class BookRepository(
 
         for (file in discovered) {
             val path = file.absolutePath
-            if (path in existingPaths) continue
+            if (path in existingPaths || excludedPaths.contains(path)) continue
 
             val bookId = UUID.randomUUID().toString()
             var coverPath: String? = null
@@ -151,6 +152,7 @@ class BookRepository(
     }
 
     suspend fun deleteBook(book: BookEntity) = withContext(Dispatchers.IO) {
+        book.sourcePath?.let { excludedPaths.edit().putBoolean(it, true).apply() }
         bookDao.deleteBook(book)
         // Hanya hapus file .epub jika itu salinan internal (bukan file asli hasil auto-scan)
         if (book.sourcePath == null) {
@@ -319,5 +321,5 @@ class BookRepository(
         BackupManager.exportBackup(context, uri, bookDao, readerDao, shelfDao)
 
     suspend fun importBackupFromUri(uri: Uri): Result<BackupRestoreSummary> =
-        BackupManager.importBackup(context, uri, bookDao, readerDao, shelfDao)
+        BackupManager.importBackup(context, uri, com.lumina.reader.data.local.LuminaDatabase.getInstance(context))
 }
