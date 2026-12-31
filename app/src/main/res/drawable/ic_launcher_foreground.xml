@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Open minimalist book -->
+    <path
+        android:fillColor="#FFF8F4EC"
+        android:pathData="M54,42C48,37 38,35 28,36.5L28,68C38,66.5 48,68.5 54,73.5C60,68.5 70,66.5 80,68L80,36.5C70,35 60,37 54,42Z" />
+    <!-- Subtle spine crease -->
+    <path
+        android:fillColor="#FFCBC3B4"
+        android:pathData="M53.2,42h1.6v31.5h-1.6z" />
+    <!-- Warm luminous bookmark/glow spark above book -->
+    <path
+        android:fillColor="#FFE9C46A"
+        android:pathData="M54,24L56.4,30.2L62.6,32.6L56.4,35L54,41.2L51.6,35L45.4,32.6L51.6,30.2Z" />
+</vector>
