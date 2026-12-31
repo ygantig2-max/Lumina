@@ -24,6 +24,11 @@ import com.lumina.reader.ui.i18n.resolveStrings
 import com.lumina.reader.ui.theme.ReaderThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -107,6 +112,9 @@ class ReaderViewModel(
     private val isSearchingState = MutableStateFlow(false)
     private val searchResultsState = MutableStateFlow<List<InBookSearchResult>>(emptyList())
 
+    private var chapterJob: Job? = null
+    private val navigationErrors = Channel<String>(Channel.CONFLATED)
+    val navigationFailures = navigationErrors.receiveAsFlow()
     private var saveProgressJob: Job? = null
     private var preloadNeighborsJob: Job? = null
     private var sessionTickerJob: Job? = null
@@ -252,7 +260,6 @@ class ReaderViewModel(
 
     init {
         loadBook()
-        startReadingSessionTracker()
     }
 
     private fun loadBook() {
@@ -265,6 +272,7 @@ class ReaderViewModel(
                 bookState.value = book
 
                 val parsed = repository.loadParsedBook(book)
+                require(parsed.spine.isNotEmpty()) { resolveStrings(uiState.value.settings.appLanguage).openBookFailedError }
                 spineState.value = parsed.spine
                 tocState.value = parsed.toc
 
@@ -280,6 +288,8 @@ class ReaderViewModel(
                     initialCharOffset = targetCharOffset,
                     jumpToEnd = false
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 errorMessage.value = e.message ?: resolveStrings(uiState.value.settings.appLanguage).openBookFailedError
             } finally {
@@ -326,6 +336,9 @@ class ReaderViewModel(
         val safeIndex = chapterIndex.coerceIn(0, spine.lastIndex)
         val bundle = getOrLoadBundle(book, safeIndex) ?: return
 
+        currentCoroutineContext().ensureActive()
+        chapterCache.keys.removeAll { kotlin.math.abs(it - safeIndex) > 1 }
+        chapterImageCache.keys.removeAll { kotlin.math.abs(it - safeIndex) > 1 }
         val clampedParagraph = if (jumpToEnd) {
             bundle.blocks.lastOrNull()?.index ?: 0
         } else {
@@ -373,11 +386,18 @@ class ReaderViewModel(
     private fun preloadAdjacentChapters(book: BookEntity, centerIndex: Int) {
         preloadNeighborsJob?.cancel()
         preloadNeighborsJob = viewModelScope.launch {
-            val next = runCatching { getOrLoadBundle(book, centerIndex + 1) }.getOrNull()
+            suspend fun neighbor(index: Int) = try {
+                getOrLoadBundle(book, index)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val next = neighbor(centerIndex + 1)
             if (currentChapterIndex.value == centerIndex) {
                 nextChapterState.value = next
             }
-            val prev = runCatching { getOrLoadBundle(book, centerIndex - 1) }.getOrNull()
+            val prev = neighbor(centerIndex - 1)
             if (currentChapterIndex.value == centerIndex) {
                 previousChapterState.value = prev
             }
@@ -401,13 +421,15 @@ class ReaderViewModel(
 
     fun goToChapter(chapterIndex: Int, paragraphIndex: Int = 0, jumpToEnd: Boolean = false) {
         val book = bookState.value ?: return
-        viewModelScope.launch {
-            loadChapterInternal(
-                book = book,
-                chapterIndex = chapterIndex,
-                initialParagraphIndex = paragraphIndex,
-                jumpToEnd = jumpToEnd
-            )
+        chapterJob?.cancel()
+        chapterJob = viewModelScope.launch {
+            try {
+                loadChapterInternal(book, chapterIndex, paragraphIndex, jumpToEnd = jumpToEnd)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navigationErrors.trySend(resolveStrings(uiState.value.settings.appLanguage).openBookFailedError)
+            }
         }
     }
 
@@ -457,6 +479,7 @@ class ReaderViewModel(
         if (spine.isEmpty()) return
 
         isSearchingState.value = true
+        val cached = chapterCache.toMap()
         val hits = withContext(Dispatchers.IO) {
             val found = mutableListOf<InBookSearchResult>()
             val lowerQuery = query.lowercase()
@@ -465,13 +488,18 @@ class ReaderViewModel(
             for (chIdx in spine.indices) {
                 if (found.size >= maxResults) break
                 val tocTitle = toc.firstOrNull { it.chapterIndex == chIdx }?.title
-                val chapter = chapterCache[chIdx] ?: runCatching {
+                ensureActive()
+                val chapter = cached[chIdx] ?: try {
                     repository.loadChapter(
                         book = book,
                         spineItem = spine[chIdx],
                         fallbackTitle = tocTitle ?: "Bab ${chIdx + 1}"
                     )
-                }.getOrNull()?.also { chapterCache[chIdx] = it } ?: continue
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
 
                 val chTitle = tocTitle ?: chapter.title ?: "Bab ${chIdx + 1}"
                 for (block in chapter.blocks) {
@@ -542,7 +570,7 @@ class ReaderViewModel(
 
     fun flushProgressImmediately() {
         saveProgressJob?.cancel()
-        if (isLoading.value || bookState.value == null) return
+        if (isLoading.value || errorMessage.value != null || bookState.value == null || spineState.value.isEmpty()) return
         repository.flushProgressPersistent(
             bookId = bookId,
             chapterIndex = currentChapterIndex.value,
@@ -743,8 +771,9 @@ class ReaderViewModel(
         viewModelScope.launch { settingsDataStore.updateBrightnessGestureEnabled(enabled) }
     }
 
-    private fun startReadingSessionTracker() {
+    fun setReadingActive(active: Boolean) {
         sessionTickerJob?.cancel()
+        if (!active) return
         sessionTickerJob = viewModelScope.launch {
             while (true) {
                 delay(15_000)

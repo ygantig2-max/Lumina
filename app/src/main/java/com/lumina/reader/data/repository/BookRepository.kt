@@ -190,20 +190,18 @@ class BookRepository(
             .toSet()
         if (imagePaths.isEmpty()) return@withContext emptyMap()
 
-        val rawMap = epubParser.readImageBytes(File(book.filePath), imagePaths)
-        val decoded = HashMap<String, ImageBitmap>(rawMap.size)
-        for ((path, bytes) in rawMap) {
+        val decoded = HashMap<String, ImageBitmap>()
+        // Reserve room for the current chapter, both neighbors and page buffers.
+        val budget = minOf(Runtime.getRuntime().maxMemory() / 10, 32L * 1024 * 1024)
+        val pixels = (budget / 4 / imagePaths.size).coerceAtLeast(1)
+        epubParser.forEachImage(File(book.filePath), imagePaths) { path, open ->
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            var sampleSize = 1
-            val maxDim = 1600
-            while (bounds.outWidth / sampleSize > maxDim || bounds.outHeight / sampleSize > maxDim) {
-                sampleSize *= 2
-            }
-            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            if (bmp != null) {
-                decoded[path] = bmp.asImageBitmap()
+            open().use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val sample = imageSample(bounds.outWidth, bounds.outHeight, pixels)
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = open().use { BitmapFactory.decodeStream(it, null, opts) }
+                if (bmp != null) decoded[path] = bmp.asImageBitmap()
             }
         }
         decoded
@@ -322,4 +320,15 @@ class BookRepository(
 
     suspend fun importBackupFromUri(uri: Uri): Result<BackupRestoreSummary> =
         BackupManager.importBackup(context, uri, com.lumina.reader.data.local.LuminaDatabase.getInstance(context))
+}
+
+internal fun imageSample(width: Int, height: Int, pixels: Long): Int {
+    var sample = 1
+    while (sample < (1 shl 30)) {
+        val w = (width - 1L) / sample + 1
+        val h = (height - 1L) / sample + 1
+        if (w <= 1600 && h <= 1600 && w * h <= pixels) break
+        sample *= 2
+    }
+    return sample
 }

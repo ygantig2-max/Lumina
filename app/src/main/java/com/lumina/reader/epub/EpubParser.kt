@@ -112,18 +112,17 @@ class EpubParser {
         }
     }
 
-    fun readImageBytes(epubFile: File, entryPaths: Set<String>): Map<String, ByteArray> {
-        if (entryPaths.isEmpty()) return emptyMap()
-        val result = HashMap<String, ByteArray>(entryPaths.size)
+    fun forEachImage(
+        epubFile: File,
+        entryPaths: Set<String>,
+        visit: (String, () -> java.io.InputStream) -> Unit
+    ) {
         ZipFile(epubFile).use { zip ->
             for (path in entryPaths) {
                 val entry = findZipEntry(zip, path) ?: continue
-                zip.getInputStream(entry).use { input ->
-                    result[path] = input.readBytes()
-                }
+                visit(path) { zip.getInputStream(entry) }
             }
         }
-        return result
     }
 
     private fun readOpfPath(zip: ZipFile): String {

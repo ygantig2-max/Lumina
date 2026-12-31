@@ -208,15 +208,22 @@ fun ReaderScreen(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.navigationFailures.collect { triggerToast(it) }
+    }
+
     // Simpan posisi baca persis saat pindah app / layar mati / keluar
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.setReadingActive(true)
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                viewModel.setReadingActive(false)
                 viewModel.flushProgressImmediately()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            viewModel.setReadingActive(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
