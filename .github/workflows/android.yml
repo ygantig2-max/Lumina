@@ -2,11 +2,12 @@ name: Android release
 on:
   workflow_dispatch:
   push:
-    branches: [main, codex/reader-page-curl]
+    branches: [main]
 permissions:
   contents: read
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
